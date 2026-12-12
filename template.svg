@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900">
+<title>图形摘要骨架模板：四格 + 图例 + 来源</title>
+<desc>用法：复制本文件后按注释替换内容。所有箭头用显式 polygon，所有虚线用多段 M/L 子路径，
+不要使用 marker-end、stroke-dasharray、clip-path、viewBox 缩放、具体字体名。
+数据编码色已按灰度可分辨挑选（深蓝 #0b3d91 相对亮度 0.055，琥珀 #b9770e 相对亮度 0.235）。</desc>
+<g id="layer-background">
+<rect id="bg" x="0" y="0" width="1600" height="900" fill="#ffffff"/>
+</g>
+<g id="layer-panels">
+<rect id="panel-question" x="40" y="90" width="340" height="250" fill="#f7f8fa" stroke="#c9ced6" stroke-width="2"/>
+<text id="panel-question-title" x="56" y="124" font-family="sans-serif" font-size="22" font-weight="bold" fill="#1f2933">① 研究问题</text>
+<rect id="panel-method" x="400" y="90" width="340" height="250" fill="#f7f8fa" stroke="#c9ced6" stroke-width="2"/>
+<text id="panel-method-title" x="416" y="124" font-family="sans-serif" font-size="22" font-weight="bold" fill="#1f2933">② 方法</text>
+<rect id="panel-result" x="760" y="90" width="800" height="620" fill="#f7f8fa" stroke="#c9ced6" stroke-width="2"/>
+<text id="panel-result-title" x="776" y="124" font-family="sans-serif" font-size="22" font-weight="bold" fill="#1f2933">③ 核心结果</text>
+<rect id="panel-conclusion" x="40" y="360" width="700" height="350" fill="#f7f8fa" stroke="#c9ced6" stroke-width="2"/>
+<text id="panel-conclusion-title" x="56" y="394" font-family="sans-serif" font-size="22" font-weight="bold" fill="#1f2933">④ 结论</text>
+</g>
+<g id="layer-entities">
+<rect id="entity-a" x="70" y="170" width="120" height="70" fill="#ffffff" stroke="#0b3d91" stroke-width="3"/>
+<text id="entity-a-label" x="130" y="213" font-family="sans-serif" font-size="18" text-anchor="middle" fill="#1f2933">对象 A</text>
+<rect id="entity-b" x="230" y="170" width="120" height="70" fill="#ffffff" stroke="#b9770e" stroke-width="3"/>
+<text id="entity-b-label" x="290" y="213" font-family="sans-serif" font-size="18" text-anchor="middle" fill="#1f2933">对象 B</text>
+</g>
+<g id="layer-relations">
+<line id="relation-a-line" x1="130" y1="150" x2="130" y2="156" stroke="#0b3d91" stroke-width="3"/>
+<polygon id="relation-a-head" points="130,170 123,156 137,156" fill="#0b3d91"/>
+<path id="relation-inferred" d="M70,260 L82,260 M90,260 L102,260 M110,260 L122,260" stroke="#7b8794" stroke-width="3" fill="none"/>
+<text id="relation-inferred-label" x="70" y="285" font-family="sans-serif" font-size="14" fill="#52606d">虚线：推断关系（手工拆段，不用 dasharray）</text>
+</g>
+<g id="layer-data">
+<line id="axis-zero" x1="800" y1="640" x2="1500" y2="640" stroke="#1f2933" stroke-width="2"/>
+<rect id="bar-a" x="860" y="472" width="120" height="168" fill="#0b3d91"/>
+<text id="bar-a-value" x="920" y="462" font-family="sans-serif" font-size="18" text-anchor="middle" fill="#1f2933">0.42 mm</text>
+<text id="bar-a-label" x="920" y="666" font-family="sans-serif" font-size="18" text-anchor="middle" fill="#1f2933">A</text>
+<text id="axis-unit" x="800" y="700" font-family="sans-serif" font-size="16" fill="#52606d">量纲（单位），零轴起画</text>
+</g>
+<g id="layer-legend">
+<rect id="legend-box" x="1180" y="110" width="350" height="160" fill="#ffffff" stroke="#c9ced6" stroke-width="2"/>
+<text id="legend-title" x="1200" y="140" font-family="sans-serif" font-size="16" font-weight="bold" fill="#1f2933">图例</text>
+<rect id="legend-swatch-a" x="1200" y="156" width="24" height="16" fill="#0b3d91"/>
+<text id="legend-text-a" x="1236" y="170" font-family="sans-serif" font-size="15" fill="#1f2933">对象 A 的量</text>
+<rect id="legend-swatch-b" x="1200" y="184" width="24" height="16" fill="#b9770e"/>
+<text id="legend-text-b" x="1236" y="198" font-family="sans-serif" font-size="15" fill="#1f2933">对象 B 的量</text>
+<text id="legend-text-note" x="1200" y="232" font-family="sans-serif" font-size="14" fill="#52606d">蓝橙配色灰度可分辨；仍建议加直标</text>
+<text id="legend-text-note2" x="1200" y="256" font-family="sans-serif" font-size="14" fill="#52606d">颜色之外请再加形状或直标</text>
+</g>
+<g id="layer-conclusion">
+<text id="conclusion-line1" x="70" y="440" font-family="sans-serif" font-size="20" fill="#1f2933">结论一句话（写清比较对象与方向）</text>
+<text id="conclusion-condition" x="70" y="480" font-family="sans-serif" font-size="18" fill="#52606d">适用条件：</text>
+<text id="conclusion-limit" x="70" y="520" font-family="sans-serif" font-size="18" fill="#52606d">限制：</text>
+<text id="source-note" x="70" y="660" font-family="sans-serif" font-size="14" fill="#7b8794">来源：</text>
+</g>
+</svg>
