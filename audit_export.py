@@ -1,4 +1,4 @@
-"""可编辑图稿导出检查器 v2.1（开发版）。
+"""可编辑图稿导出检查器 v2.3（开发版）。
 
 用法：python audit_export.py drawing.svg evidence.json outdir
 
@@ -8,10 +8,13 @@
 设计原则：命令成功不等于图稿合格。凡是 MuPDF 渲染时会静默丢弃或改写的 SVG
 特性，一律在导出前拒绝，而不是导出后假装通过。
 
-依赖：PyMuPDF（必需）；lxml（可选，缺失时退回标准库 xml.etree）；
+依赖：PyMuPDF 和 Pillow（必需）；lxml（可选，缺失时退回标准库 xml.etree）；
 pypdfium2（可选，用于独立读回 PDF，缺失时退回 PyMuPDF 复读）。
 """
 import argparse
+import csv
+import hashlib
+import xml.etree.ElementTree as ET
 import json
 import math
 import re
@@ -340,13 +343,45 @@ def check_panels(rows, root):
     return len(bindings)
 
 
-def check_arrows(rows, root):
-    """核对显式声明 target_id 的连线端点是否真的落在目标形状上。
+def _polygon_points(node):
+    """解析 polygon 的点列，返回浮点坐标。"""
+    raw = node.get('points', '').strip()
+    parts = re.split(r'[\s,]+', raw)
+    if len(parts) < 6 or len(parts) % 2:
+        raise ValueError('未验证：arrow polygon 至少需要三个 (x,y) 点')
+    try:
+        points = [(float(parts[i]), float(parts[i + 1])) for i in range(0, len(parts), 2)]
+    except ValueError:
+        raise ValueError('未验证：arrow polygon 含非数字坐标')
+    if not all(math.isfinite(v) for point in points for v in point):
+        raise ValueError('未验证：arrow polygon 坐标必须有限')
+    return points
 
-    只支持 <line>：端点取 (x2, y2)。多边形箭头头的尖端无法可靠判定，
-    因此多边形一律报未验证，而不是猜一个尖端。
+
+def _arrow_tip(points):
+    """从三角形 polygon 找尖端（离其余两点中点最远的顶点）。"""
+    if len(points) != 3:
+        raise ValueError('未验证：arrow head 目前只支持三角形 polygon')
+    candidates = []
+    for i, tip in enumerate(points):
+        base = [points[j] for j in range(3) if j != i]
+        midpoint = ((base[0][0] + base[1][0]) / 2, (base[0][1] + base[1][1]) / 2)
+        candidates.append((math.dist(tip, midpoint), tip, midpoint))
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    if candidates[0][0] - candidates[1][0] < 1e-6:
+        raise ValueError('未验证：arrow head 尖端不唯一')
+    _, tip, base = candidates[0]
+    return tip, base
+
+
+def check_arrows(rows, root):
+    """核对显式绑定的线段终点、箭头尖端与语义目标是否同向。
+
+    只接受三角形 polygon 箭头头，受支持边界之外明确报未验证。
     """
-    bindings = [r for r in rows if 'target_id' in r]
+    bindings = [r for r in rows if 'target_id' in r or 'arrow_head_id' in r]
+    if any('target_id' not in r for r in bindings):
+        raise ValueError('箭头缺少 target_id')
     if not bindings:
         return 0
     nodes = {n.get('id'): n for n in root.iter() if n.get('id')}
@@ -362,14 +397,38 @@ def check_arrows(rows, root):
             if localname(node.tag) != 'line':
                 raise ValueError('未验证：只支持 line 的端点判定')
             _require_plain(node, root, parents)
+            sx, sy = _num(node, 'x1'), _num(node, 'y1')
             ex, ey = _num(node, 'x2'), _num(node, 'y2')
-            box = _shape_bounds(nodes[target], root, parents)
-            dist = _point_to_box_distance(ex, ey, box)
-            if dist > ARROW_TOL:
+            target_box = _shape_bounds(nodes[target], root, parents)
+            if not all(map(math.isfinite, (sx, sy, ex, ey))) or (sx, sy) == (ex, ey):
+                raise ValueError('连线坐标无效或长度为零')
+            endpoint_dist = _point_to_box_distance(ex, ey, target_box)
+            if 'arrow_head_id' not in row and endpoint_dist > ARROW_TOL:
                 raise ValueError(
-                    '端点 (%.1f, %.1f) 距目标外框 %.1f，超过容差 %.1f；'
-                    '连线坐标可能未随面板移动更新' % (ex, ey, dist, ARROW_TOL)
+                    '线端点 (%.1f, %.1f) 距目标外框 %.1f，超过容差 %.1f；'
+                    '连线坐标可能未更新' % (ex, ey, endpoint_dist, ARROW_TOL)
                 )
+            if 'arrow_head_id' not in row:
+                continue
+            head_id = row['arrow_head_id']
+            if not isinstance(head_id, str) or head_id not in nodes:
+                raise ValueError('target_id 检查还必须提供有效 arrow_head_id')
+            head = nodes[head_id]
+            if localname(head.tag) != 'polygon':
+                raise ValueError('未验证：arrow_head_id 必须指向 polygon')
+            _require_plain(head, root, parents)
+            tip, base = _arrow_tip(_polygon_points(head))
+            tx = (target_box[0] + target_box[2]) / 2
+            ty = (target_box[1] + target_box[3]) / 2
+            arrow_vec = (tip[0] - base[0], tip[1] - base[1])
+            target_vec = (tx - sx, ty - sy)
+            dot = arrow_vec[0] * target_vec[0] + arrow_vec[1] * target_vec[1]
+            if dot <= 0 or arrow_vec[0]*(ex-sx) + arrow_vec[1]*(ey-sy) <= 0:
+                raise ValueError('箭头方向与连线或目标相反或垂直')
+            if _point_to_box_distance(*tip, target_box) > ARROW_TOL:
+                raise ValueError('箭头尖端到目标超过容差')
+            if math.dist((ex, ey), base) > 1:
+                raise ValueError('线尾未连接三角形底边中点')
         except ValueError as exc:
             errors.append('%s -> %s: %s' % (ident, target, exc))
     if errors:
@@ -414,19 +473,17 @@ def check_grayscale(rows, root):
             continue
         raw = node.get('fill')
         if raw is None:
-            for decl in node.get('style', '').split(';'):
-                prop, sep, val = decl.partition(':')
-                if sep and prop.strip() == 'fill':
-                    raw = val.strip()
+            for prop, val in parse_style(node.get('style', '')):
+                if prop == 'fill':
+                    raw = val
                     break
         if raw is None or raw.strip().lower() == 'none':
-            unverified.append('%s 未声明填充色，灰度可辨性未验证' % ident)
+            raise ValueError('%s 标记为数据编码，但无实色 fill，灰度可辨性无法核验' % ident)
             continue
         rgb = _parse_hex_color(raw)
         if rgb is None:
-            unverified.append('%s 的填充色 %r 不是 #rgb/#rrggbb，灰度可辨性未验证'
-                              % (ident, raw))
-            continue
+            raise ValueError('%s 的填充色 %r 不是 #rgb/#rrggbb，灰度可辨性无法核验'
+                             % (ident, raw))
         entries.append((ident, raw.strip(), _relative_luminance(rgb)))
 
     warnings = list(unverified)
@@ -477,7 +534,115 @@ def check_evidence(path, ids):
             raise ValueError("elements[%d].source 必须是本地文件：%s" % (i, src))
         if not (path.parent / src).is_file():
             raise ValueError("elements[%d].source 指向的文件不存在：%s" % (i, src))
-    return rows
+    return rows, obj
+
+
+def check_bindings(path, rows, obj, root, report):
+    nodes = {n.get('id'): n for n in root.iter() if n.get('id')}
+    parents = _parents(root)
+    required = obj.get('required_ids', [])
+    if not isinstance(required, list) or not all(isinstance(i, str) for i in required):
+        raise ValueError('required_ids 应为图元名称列表')
+    missing = set(required) - {r['id'] for r in rows}
+    if missing:
+        raise ValueError(f'缺少指定图元或证据 {sorted(missing)}')
+    report['required_count'] = len(required)
+    report['source_sha256'] = {}
+    checks = Counter()
+    tables = {}
+
+    def fill(n):
+        color = dict(parse_style(n.get('style', ''))).get('fill', n.get('fill', ''))
+        return _parse_hex_color(color)
+
+    for row in rows:
+        ident, src = row['id'], row['source']
+        node = nodes[ident]
+        source = path.parent / src
+        if src not in report['source_sha256']:
+            with source.open('rb') as f:
+                digest = hashlib.sha256()
+                for chunk in iter(lambda: f.read(1048576), b''):
+                    digest.update(chunk)
+            report['source_sha256'][src] = digest.hexdigest()
+        value = str(row.get('value', '')).strip()
+        if 'csv_cell' in row:
+            cell = row['csv_cell']
+            where, col = cell['where'], cell['column']
+            if not isinstance(where, dict) or not where or not all(isinstance(v, str) for v in where.values()):
+                raise ValueError(f'{ident} 需要非空字符串筛选条件')
+            if src not in tables:
+                with source.open(encoding='utf-8-sig', newline='') as f:
+                    reader = csv.DictReader(f, strict=True)
+                    names = reader.fieldnames or []
+                    if len(names) != len(set(names)) or '' in names:
+                        raise ValueError(f'{src} 表头不唯一或为空')
+                    tables[src] = names, list(reader)
+            names, records = tables[src]
+            if col not in names or not set(where).issubset(names):
+                raise ValueError(f'{ident} 缺少指定列')
+            hits = [r for r in records if all(r[k] == v for k, v in where.items())]
+            if len(hits) != 1 or None in hits[0]:
+                raise ValueError(f'{ident} 无法唯一定位有效数据行')
+            raw = (hits[0][col] or '').strip()
+            if raw.lower() in ('', 'na', 'n/a', 'nan', 'null'):
+                raise ValueError(f'{ident} 缺测，不得填值')
+            try:
+                numeric = float(raw)
+            except ValueError:
+                numeric = None
+            if numeric is not None and math.isfinite(numeric) and numeric == 0.0 and raw.startswith('-'):
+                raise ValueError(f'{ident} 原始 CSV 值是负零，需先核查来源数据')
+            if raw != value:
+                raise ValueError(f'{ident} 原值 {raw} 与证据 {value} 不同')
+            checks['csv_cell'] += 1
+        if 'label_id' in row or ('csv_cell' in row and localname(node.tag) == 'text'):
+            label = nodes.get(row.get('label_id', ident))
+            if label is None or localname(label.tag) != 'text' or not value or _normalize(''.join(label.itertext())) != _normalize(value + row.get('unit', '')):
+                raise ValueError(f'{ident} 标签与原值或单位不一致')
+            checks['label'] += 1
+        if 'legend_id' in row:
+            key = nodes.get(row['legend_id'])
+            if key is None or key is node or not fill(node) or fill(node) != fill(key):
+                raise ValueError(f'{ident} 图例引用或填色不匹配')
+            checks['legend'] += 1
+        if 'bar' in row:
+            zero, scale = (float(row['bar'][k]) for k in ('zero_y','scale'))
+            end = zero - float(value)*scale
+            _require_plain(node, root, parents)
+            y, h = _num(node, 'y'), _num(node, 'height')
+            if (localname(node.tag) != 'rect' or not all(map(math.isfinite, (zero,scale,end,y,h)))
+                    or scale <= 0 or h < 0 or abs(y-min(zero,end)) > .11 or abs(y+h-max(zero,end)) > .11):
+                raise ValueError(f'{ident} 柱形位置、方向或高度与映射不符')
+            checks['bar'] += 1
+    report['mapping_checks'] = dict(checks)
+    if not checks['csv_cell'] and any(r['source'].lower().endswith('.csv') for r in rows):
+        report['warnings'].append('未绑定 CSV 原值，需另行逐行核对')
+
+
+def check_edit(record, folder, drawing, report):
+    original = record['original_file']
+    if original.replace('\\', '/').startswith('//') or '://' in original:
+        raise ValueError('原图必须是本地文件')
+    before = (folder / original).read_bytes()
+    if hashlib.sha256(before).hexdigest() != record['original_sha256']:
+        raise ValueError('原图哈希不符')
+    declared = record['changed_ids']
+    if not isinstance(declared, list) or not declared or not all(isinstance(v,str) and v for v in declared):
+        raise ValueError('需要声明变更范围')
+    # 逐节点比较自身属性和文本，避免把后代的修改误计入父分组。
+    old, new = list(ET.fromstring(before).iter()), list(ET.fromstring(drawing).iter())
+    def structure(items):
+        return [(n.tag,n.get('id'),len(n)) for n in items]
+    if structure(old) != structure(new):
+        raise ValueError('变更范围超出定点编辑，节点增删、层级或顺序变化')
+    changed = set()
+    for a,b in zip(old,new):
+        if a.attrib != b.attrib or (a.text or '').strip() != (b.text or '').strip() or (a.tail or '').strip() != (b.tail or '').strip():
+            changed.add(a.get('id'))
+    if changed != set(declared):
+        raise ValueError(f'变更范围不一致，实际 {changed}，声明 {declared}')
+    report['edit'] = {'original_sha256':record['original_sha256'], 'changed_ids':sorted(changed)}
 
 
 def _normalize(s):
@@ -658,7 +823,7 @@ def main():
     report = {
         "ok": False, "errors": [], "warnings": [],
         "svg": str(args.drawing), "evidence": str(args.evidence),
-        "checker_version": "2.2",
+        "checker_version": "2.3",
     }
     report["_svg_path"] = str(args.drawing)
     try:
@@ -704,10 +869,18 @@ def main():
                     raise ValueError("引用了不存在的 id：%s" % dangling)
 
                 check_typography(texts, font_sizes)
-                rows = check_evidence(args.evidence, ids)
+                rows, obj = check_evidence(args.evidence, ids)
+                drawing = args.drawing.read_bytes()
+                report['drawing_sha256'] = hashlib.sha256(drawing).hexdigest()
+                check_bindings(args.evidence, rows, obj, root, report)
+                if 'edit_record' in obj:
+                    check_edit(obj['edit_record'], args.evidence.parent, drawing, report)
+                if any('edit_record' in row for row in rows):
+                    raise ValueError('edit_record 必须置于证据顶层')
                 report["evidence_rows"] = len(rows)
                 report["verified_panel_bindings"] = check_panels(rows, root)
                 report["verified_arrow_bindings"] = check_arrows(rows, root)
+                report['arrow_heads_checked'] = sum('arrow_head_id' in r for r in rows)
                 gray_pairs, gray_warnings = check_grayscale(rows, root)
                 report["grayscale_pairs_checked"] = gray_pairs
                 report["warnings"].extend(gray_warnings)

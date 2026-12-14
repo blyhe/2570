@@ -33,7 +33,10 @@
 <rect id="bar-a" x="860" y="472" width="120" height="168" fill="#0b3d91"/>
 <text id="bar-a-value" x="920" y="462" font-family="sans-serif" font-size="18" text-anchor="middle" fill="#1f2933">0.42 mm</text>
 <text id="bar-a-label" x="920" y="666" font-family="sans-serif" font-size="18" text-anchor="middle" fill="#1f2933">A</text>
-<text id="axis-unit" x="800" y="700" font-family="sans-serif" font-size="16" fill="#52606d">量纲（单位），零轴起画</text>
+<rect id="bar-b" x="1190" y="500" width="120" height="140" fill="#b9770e"/>
+<text id="bar-b-value" x="1250" y="490" font-family="sans-serif" font-size="18" text-anchor="middle" fill="#1f2933">0.35 mm</text>
+<text id="bar-b-label" x="1250" y="666" font-family="sans-serif" font-size="18" text-anchor="middle" fill="#1f2933">B</text>
+<text id="axis-unit" x="800" y="694" font-family="sans-serif" font-size="16" fill="#52606d">挠度（mm） · 虚构示例</text>
 </g>
 <g id="layer-legend">
 <rect id="legend-box" x="1180" y="110" width="350" height="160" fill="#ffffff" stroke="#c9ced6" stroke-width="2"/>
@@ -49,6 +52,6 @@
 <text id="conclusion-line1" x="70" y="440" font-family="sans-serif" font-size="20" fill="#1f2933">结论一句话（写清比较对象与方向）</text>
 <text id="conclusion-condition" x="70" y="480" font-family="sans-serif" font-size="18" fill="#52606d">适用条件：</text>
 <text id="conclusion-limit" x="70" y="520" font-family="sans-serif" font-size="18" fill="#52606d">限制：</text>
-<text id="source-note" x="70" y="660" font-family="sans-serif" font-size="14" fill="#7b8794">来源：</text>
+<text id="source-note" x="70" y="660" font-family="sans-serif" font-size="14" fill="#52606d">来源：请填原始材料和定位</text>
 </g>
 </svg>
