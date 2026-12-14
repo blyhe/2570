@@ -2,13 +2,13 @@
 name: editable-graphical-abstract
 description: 从原论文、数据表或已有图稿制作、修订可编辑的单页科研图形摘要；用于需要溯源、可复核导出和保留原图的任务，不用于实验设计。
 ---
-# 可编辑科研图形摘要 · 2.3
+# 可编辑科研图形摘要 · 2.4
 
-2.3 新增原表与图元对应检查、三角箭头方向检查、原图定点修改差异核验。按工单决定新绘、数据制图或原图编辑。原图编辑优先保留原有布局，不能强行套用四格模板。以一页讲清主线，案例明确约束优先。
+2.3 新增原表与图元对应检查、三角箭头方向检查、原图定点修改差异核验。2.4 新增非文字形状越界检查、共用零轴一致性检查（axis_id/zero_y/scale）、证据绑定图元可见性检查、allowed_fields 定点修改越权检查，并随包提供确定性的单页制图生成器 `compose.py`。按工单决定新绘、数据制图或原图编辑。原图编辑优先保留原有布局，不能强行套用四格模板。以一页讲清主线，案例明确约束优先。
 
 接到 figure03 时先定位原始论文、图号、子面板、图注与相关结果段，实际查看页图并对照每个关键对象、位置、方向、条件和证据强度。注明页码与面板，保留反例和不确定性。只收到截图时标明哪些内容可观察、哪些无法追溯，不能声称已核验原文。数据图从实际原始数据表生成，保留筛选条件、变换公式及排除行理由。不要把模板或训练知识当作证据。
 
-本 Skill 由 `SKILL.md` 与同目录的 `audit_export.py`、`template.svg` 组成。2.3 版本随包检查器进行可判定的 SVG 几何检查和可选 CSV 单元格绑定，不负责判定论文因果是否成立、统计显著性、Excel 公式、OCR 提取或复杂数据变换。对不能自动核验的内容须保留定位并说明未验证，不把检查器 `ok` 说成科学正确。
+本 Skill 由 `SKILL.md` 与同目录的 `audit_export.py`（导出检查器）、`compose.py`（离线确定性制图生成器）、`template.svg` 组成。2.4 随包检查器进行可判定的 SVG 几何检查和可选 CSV 单元格绑定，不负责判定论文因果是否成立、统计显著性、Excel 公式、OCR 提取或复杂数据变换。对不能自动核验的内容须保留定位并说明未验证，不把检查器 `ok` 说成科学正确。
 
 ## 0. 硬约束（违反会导致导出件与源图不一致，必须先读）
 
@@ -86,7 +86,7 @@ description: 从原论文、数据表或已有图稿制作、修订可编辑的�
 - **移动面板后必须同步更新连线坐标**。陈旧坐标会让箭头指向空白处，检查器会拦截。
 - **同类并列元素对齐**：按底边、中心或统一间距对齐，不要各摆各的。
 
-**颜色**：数据编码色必须**灰度可分辨**。检查器会按相对亮度比较标注了 `encoding_role: "data"` 的颜色，亮度差小于 0.10 会给警告。推荐深蓝 `#0b3d91`（相对亮度 0.055）配琥珀 `#b9770e`（0.235），亮度差 0.18，且蓝橙组合对色觉差异友好。颜色之外再加形状或直标。
+**颜色**：数据编码色必须**灰度可分辨**，且**在常见色觉缺陷下仍可分辨**。检查器会按相对亮度比较标注了 `encoding_role: "data"` 的颜色（原始灰度 + Machado 矩阵模拟的红色盲/绿色盲/蓝色盲三种观感），亮度差小于 0.10 会给警告。推荐深蓝 `#0b3d91`（相对亮度 0.055）配琥珀 `#f0a500`（0.455），灰度亮度差 0.40，三种色觉模拟下亮度差均 ≥ 0.13。颜色之外再加形状或直标。
 
 **编辑已有图**：先复制原文件，列出允许改的对象，只替换相应节点。保留未改对象、画布、图层及素材。记录前后哈希、目标节点和原因，并比较未改区域的渲染是否逐像素一致。不要用重绘或整页截图代替源文件。
 
@@ -108,13 +108,13 @@ description: 从原论文、数据表或已有图稿制作、修订可编辑的�
 
 先从工单列出必画项，在证据顶层填 `required_ids`。每个指定 ID 在 SVG 和 elements 中都要存在。只核对指定范围，不能根据最终画面反推应画项。
 
-对直接引用的 UTF-8 CSV 使用下面的绑定。`where` 按一个或多个字符串列精确筛选唯一记录，`column` 给出原值列，保持小数精度。缺测不造柱，单独登记缺失原因。`label_id` 指纯数值加单位的文字，`legend_id` 指十六进制实色图例色块。`bar` 仅适用于线性竖柱，scale 为每单位的根坐标长度，zero_y 为共用零轴。以下仅示意一条记录，其他组逐项补齐。
+对直接引用的 UTF-8 CSV 使用下面的绑定。`where` 按一个或多个字符串列精确筛选唯一记录，`column` 给出原值列，保持小数精度。缺测不造柱，单独登记缺失原因。`label_id` 指纯数值加单位的文字，`legend_id` 指十六进制实色图例色块。`bar` 仅适用于线性竖柱，scale 为每单位的根坐标长度，zero_y 为共用零轴；多柱共轴时填 `axis_id` 指向那条水平 `<line>`，检查器会核对 zero_y 落在轴线上、同一轴上的柱使用同一 scale（竖直轴线视为独立第二轴，不参与一致性核对）。以下仅示意一条记录，其他组逐项补齐。
 
 ```json
-{"required_ids":["bar-a"],"elements":[{"id":"bar-a","source":"data.csv","locator":"sample=A，v 列","csv_cell":{"where":{"sample":"A"},"column":"v"},"value":"0.42","unit":"mm","bar":{"zero_y":640,"scale":400},"label_id":"bar-a-value","legend_id":"legend-swatch-a","panel_id":"panel-result","encoding_role":"data","encoding":"线性竖柱"}]}
+{"required_ids":["bar-a"],"elements":[{"id":"bar-a","source":"data.csv","locator":"sample=A，v 列","csv_cell":{"where":{"sample":"A"},"column":"v"},"value":"0.42","unit":"mm","bar":{"zero_y":640,"scale":400,"axis_id":"zero-axis"},"label_id":"bar-a-value","legend_id":"legend-swatch-a","panel_id":"panel-result","encoding_role":"data","encoding":"线性竖柱"}]}
 ```
 
-对于同结构 SVG 编辑，在证据顶层填 `edit_record`，含 `original_file`（相对证据文件）、`original_sha256`（原件字节哈希）和 `changed_ids`（工单要求实际修改的节点列表）。逐节点检查结构、属性、文本及变更范围。另记录修改理由、允许改动的属性，并渲染比较允许区域以外的像素。增删节点、复杂原稿、Excel 或计算派生值需另行核验并记录，不能把检查跳过写作通过。
+对于同结构 SVG 编辑，在证据顶层填 `edit_record`，含 `original_file`（相对证据文件）、`original_sha256`（原件字节哈希）和 `changed_ids`（工单要求实际修改的节点列表）。可选 `allowed_fields`（如 `{"scan": ["fill"]}`）限定每个节点允许改动的属性名，超出即报越权。逐节点检查结构、属性、文本及变更范围。另记录修改理由、允许改动的属性，并渲染比较允许区域以外的像素。增删节点、复杂原稿、Excel 或计算派生值需另行核验并记录，不能把检查跳过写作通过。
 
 以下字段省略时相应检查不执行，交付时核对 audit.json 中各项计数。
 
@@ -123,8 +123,11 @@ description: 从原论文、数据表或已有图稿制作、修订可编辑的�
 | `panel_id` | 柱形、图元矩形 | 元素外框是否真的落在该面板矩形内 |
 | `target_id` | `<line>` 连线 | 端点 (x2,y2) 是否落在目标形状外框 12 单位以内，用来拦截"移动面板后忘改连线坐标" |
 | `encoding_role: "data"` | 数据编码图元 | 多个不同颜色在灰度下是否仍可分辨 |
+| `bar.axis_id` | 柱形 | 轴必须是水平或竖直 `<line>`；水平轴即共用零轴，zero_y 必须落在轴线上，同一水平轴上的柱 scale 必须一致 |
 
-`panel_id` 只比较同一根坐标系下两个矩形的几何外框（不计描边），允许分属不同的无变换 `g`，贴边算在内。`target_id` 单独只查直线终点。有箭头时同时在直线证据填 `arrow_head_id`，指向细长等腰三角形 polygon。最长中线必须唯一。核对线尾与底边中点距离不超过 1、尖端距目标外框不超过 12、指向与连线及目标大致同向。几何检查不能判定科学关系是否成立。两者遇到自身或祖先含 `transform`、嵌套视口、非支持形状或不支持的长度时，都报未验证并返回失败，不会当成通过。
+`panel_id` 只比较同一根坐标系下两个矩形的几何外框（不计描边），允许分属不同的无变换 `g`，贴边算在内。`target_id` 单独只查直线终点。有箭头时同时在直线证据填 `arrow_head_id`，指向细长等腰三角形 polygon，箭头头必须实色填充且三点不共线。最长中线必须唯一。核对线尾与底边中点距离不超过 `max(2, 底边长 × 0.15)`、尖端距目标外框不超过 12、指向与连线及目标大致同向。几何检查不能判定科学关系是否成立。两者遇到自身或祖先含 `transform`、嵌套视口、非支持形状或不支持的长度时，都报未验证并返回失败，不会当成通过。
+
+**证据绑定的图元必须在导出件中可见**：自身或祖先含 `display:none` / `visibility:hidden` / `opacity=0`，或形状 fill 与 stroke 均不可见（none 或对应 opacity 为 0）时，检查器直接拒绝——不可见的图元无法核验其视觉编码。
 
 登记完把清单和可见图元**双向核对**：图上有的关键元素要有证据，证据指向的源文要真的支持这句话和这个方向。
 
@@ -136,7 +139,7 @@ description: 从原论文、数据表或已有图稿制作、修订可编辑的�
 python /skills/weekly-skill/audit_export.py drawing.svg evidence.json fresh_out
 ```
 
-随包脚本和模板为本技能自制的 2.3 资源。依赖为 Python 3.10+、PyMuPDF（需支持 import pymupdf）和 Pillow。lxml 和 pypdfium2 可选。优先使用平台预装环境，本地可用 `python -m pip install --no-index --find-links WHEELS PyMuPDF Pillow` 从备好的离线包安装。平台上不联网安装。**每次用全新的输出目录**，避免把上次成功的产物误认成这次的结果。
+随包脚本和模板为本技能自制的 2.4 资源。依赖为 Python 3.10+、PyMuPDF（需支持 import pymupdf）和 Pillow。lxml 和 pypdfium2 可选。优先使用平台预装环境，本地可用 `python -m pip install --no-index --find-links WHEELS PyMuPDF Pillow` 从备好的离线包安装。平台上不联网安装。**每次用全新的输出目录**，避免把上次成功的产物误认成这次的结果。检查器在开始前会删除输出目录里遗留的旧 `drawing.pdf` / `drawing.png`：失败运行绝不保留上次的导出件冒充本次结果，只有全部检查通过才写入新导出件。
 
 检查器会做的事：
 
@@ -144,12 +147,16 @@ python /skills/weekly-skill/audit_export.py drawing.svg evidence.json fresh_out
 2. 校验画布、viewBox、字号下限、负零标签、重复 ID、悬空引用
 3. 校验证据清单（id 可达、source 文件存在、locator 非空）
 4. 校验显式声明的 `panel_id` 包含关系和 `target_id` 端点归属；成功时 `verified_panel_bindings` / `verified_arrow_bindings` 记录已核验的绑定数，越界时 `errors` 列出元素和目标 ID
-5. 校验 `encoding_role: "data"` 的不同颜色在灰度下是否可分辨，结果记入 `grayscale_pairs_checked`，不可分辨时给警告
+5. 校验 `encoding_role: "data"` 的不同颜色在灰度与红色盲/绿色盲/蓝色盲模拟下是否可分辨（Machado 矩阵），结果记入 `grayscale_pairs_checked` / `colorblind_pairs_checked`，不可分辨时给警告
 6. 导出 PDF/PNG，用独立实现（pypdfium2，缺失时退回 PyMuPDF）读回页数和尺寸
 7. **文字保真**：SVG 里每段文字都必须能在 PDF 里提取到，否则判定为被截断或缺字
 8. **越界与叠字**：文字包围盒超出画布、或两段文字交叠超过 40% 即报错
-9. **字体替换**：请求的具体字体没出现在导出件里即报错
-10. **对比度**：去掉文字重渲背景再比色，低于 3.0 报错，低于 4.5 警告
+9. **形状越界**：rect/circle/ellipse/line/polyline/polygon/path 的几何外框（含描边外扩）超出画布即报错；曲线按控制点凸包、圆弧按整椭圆外框取保守上界，零面积图形与不可见形状跳过，带 `transform` 或位于 `defs` 的形状记未验证警告
+10. **证据图元可见性**：证据绑定的图元自身或祖先被 `display:none` / `visibility:hidden` / `opacity=0` 隐藏、或形状 fill 与 stroke 均不可见即报错
+11. **共用零轴一致性**：`bar.axis_id` 指向的轴必须是水平或竖直 `<line>`；水平轴上 zero_y 必须落在轴线，同一水平轴上的柱 scale 必须一致
+12. **定点编辑越权**：`edit_record.allowed_fields` 声明后，改动未授权属性即报错
+13. **字体替换**：请求的具体字体没出现在导出件里即报错
+14. **对比度**：去掉文字重渲背景再比色，低于 3.0 报错，低于 4.5 警告
 
 退出码 0 且 `audit.json` 的 `ok` 为 `true` 才算通过。`warnings` 也要读，逐条判断是否需要修——**警告不是可以忽略的提示**，灰度不可分辨意味着黑白打印时两个系列会糊成一片。
 
@@ -158,6 +165,33 @@ python /skills/weekly-skill/audit_export.py drawing.svg evidence.json fresh_out
 **含嵌入位图或 CSS 样式表的原稿**不要为了通过检查器而删内容。改用环境里的原生应用或 Inkscape 离线导出，然后独立打开产物，记录所用工具、版本、尺寸、字体和未验证项。
 
 **缺工具不能假报通过**。渲染器不可用时如实写进结果，说明哪些检查没做。
+
+### 6.1 确定性制图生成器 compose.py
+
+工单是"数据表 → 单页定量比较图稿"时，可用随包 `compose.py` 从一份 `plan.json` 离线生成整套交付件。相同输入和环境下复核 SVG 结构与 PNG 像素。PDF 元数据及运行记录中的路径可能变化。
+
+```bash
+python /skills/weekly-skill/compose.py plan.json fresh_out
+```
+
+`plan.json` 结构：顶层可含 `title`、`question`、`method`、`result`、`conclusion`、`conditions`、`limitations`（也接受中文键 问题/方法/结果/结论/条件/限制；值可为字符串，或 `{"text", "source", "locator"}` 对象），以及 `data`：
+
+```json
+{"question": "25C 条件下各样本的测量值是多少？",
+ "data": {"csv": "data.csv", "filter": {"cond": "25C"},
+          "value_column": "value_mm", "series_column": "sample", "unit": "mm"}}
+```
+
+- 顶层可选 `"canvas": {"width": 1200, "height": 750}` 指定画布尺寸（整数，单边 ≤ 16384、总像素 ≤ 3200 万），布局坐标按 1600×1000 基准等比缩放，便于适配期刊规格；缺省为 1600×1000
+- `csv` 相对路径以 plan.json 所在目录为基准；不存在的路径直接报错
+- `filter` 按字符串列精确筛选；筛选后每个系列必须唯一，系列数上限 6
+- 缺测值（空、NA、N/A、NaN、null、missing、缺测）不造柱，在图上明确标注；负零直接报错要求先核查来源数据
+- 数值标签保留 CSV 原值精度并带单位；图例色块之外保留系列直标
+- 生成器先写 `drawing.svg`、`evidence.json`（含 CSV 单元格绑定、label/axis/panel/legend 引用）、`compose_record.json`，再调用同目录 `audit_export.py` 完成 PDF/PNG 导出与全部自检；自检不过即非零退出，不留旧预览
+- 来源文件（CSV、plan.json）复制进 `fresh_out/sources/`，交付件相对证据文件引用这些副本，可整体打包移交
+- 文字主张（问题/方法/结果/结论等）只登记来源定位，不声称做过语义推断
+
+生成器只覆盖"两三个系列共用零轴的线性竖柱"这一种定量比较形态；更复杂的图（误差棒、显著性标注、非数值关系图）仍按第 3–5 节手工绘制并登记证据。
 
 ## 7. 看图（不可跳过）
 
@@ -189,6 +223,10 @@ python /skills/weekly-skill/audit_export.py drawing.svg evidence.json fresh_out
 | 检查器报字体缺失 | 用了具体字体名 | 换 `sans-serif` 等通用族 |
 | 箭头指向空白处 | 移动面板后没改连线坐标 | 更新端点坐标，或在证据里填 `target_id` 让检查器把关 |
 | 灰度不可分辨警告 | 两个数据色相对亮度太接近 | 换亮度差更大的配色，或加形状/直标区分 |
+| 形状超出画布被拒 | 面板改小后旧图元外框越界，或描边一半露在画布外 | 按新面板重算几何，描边计入外扩 |
+| 检查器报轴冲突 | 多柱 zero_y 与轴线 y 不一致，或同一轴上的柱 scale 不同 | 统一共用零轴与比例尺；确实分轴时用竖直 `<line>` 作第二轴 |
+| 检查器报图元不可见 | 图元被 display/visibility/opacity 隐藏或 fill/stroke 均为 none | 恢复可见性，或从证据清单移除该图元 |
+| 输出目录残留旧 PNG/PDF | 上次成功产物没清 | 检查器每次运行先删旧导出件，只有本次全过才写入 |
 | PPTX 无法出预览 | 本机无 Office/LibreOffice | 如实记录未渲染，改走 SVG 路线或用环境提供的渲染器 |
 
 ## 9. 骨架模板
@@ -199,7 +237,7 @@ python /skills/weekly-skill/audit_export.py drawing.svg evidence.json fresh_out
 2. 保留 `layer-background` / `layer-panels` / `layer-entities` / `layer-relations` / `layer-data` / `layer-legend` / `layer-conclusion` 七个图层分组
 3. 箭头照 `relation-a-head` 的写法画显式 `<polygon>`，虚线照 `relation-inferred` 的写法拆成多段 `M/L`
 4. 条形必须落在结果面板的坐标范围内，不要画到结论面板里
-5. 模板的数据色 `#0b3d91` / `#b9770e` 已按灰度可分辨挑选，换色时用第 4 节的亮度差要求重新核对
+5. 模板的数据色 `#0b3d91` / `#f0a500` 已按灰度与色觉模拟可分辨挑选，换色时用第 4 节的亮度差要求重新核对
 6. 按第 5 节格式写 `evidence.json`，再跑第 6 节的检查命令
 
 ## 10. 最小调用示例（虚构材料，不是正式案例）

@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900">
+﻿<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900">
 <title>图形摘要骨架模板：四格 + 图例 + 来源</title>
 <desc>用法：复制本文件后按注释替换内容。所有箭头用显式 polygon，所有虚线用多段 M/L 子路径，
 不要使用 marker-end、stroke-dasharray、clip-path、viewBox 缩放、具体字体名。
-数据编码色已按灰度可分辨挑选（深蓝 #0b3d91 相对亮度 0.055，琥珀 #b9770e 相对亮度 0.235）。</desc>
+数据编码色为深蓝 #0b3d91 和琥珀 #f0a500，另以文字直标区分。</desc>
 <g id="layer-background">
 <rect id="bg" x="0" y="0" width="1600" height="900" fill="#ffffff"/>
 </g>
@@ -19,7 +19,7 @@
 <g id="layer-entities">
 <rect id="entity-a" x="70" y="170" width="120" height="70" fill="#ffffff" stroke="#0b3d91" stroke-width="3"/>
 <text id="entity-a-label" x="130" y="213" font-family="sans-serif" font-size="18" text-anchor="middle" fill="#1f2933">对象 A</text>
-<rect id="entity-b" x="230" y="170" width="120" height="70" fill="#ffffff" stroke="#b9770e" stroke-width="3"/>
+<rect id="entity-b" x="230" y="170" width="120" height="70" fill="#ffffff" stroke="#f0a500" stroke-width="3"/>
 <text id="entity-b-label" x="290" y="213" font-family="sans-serif" font-size="18" text-anchor="middle" fill="#1f2933">对象 B</text>
 </g>
 <g id="layer-relations">
@@ -33,7 +33,7 @@
 <rect id="bar-a" x="860" y="472" width="120" height="168" fill="#0b3d91"/>
 <text id="bar-a-value" x="920" y="462" font-family="sans-serif" font-size="18" text-anchor="middle" fill="#1f2933">0.42 mm</text>
 <text id="bar-a-label" x="920" y="666" font-family="sans-serif" font-size="18" text-anchor="middle" fill="#1f2933">A</text>
-<rect id="bar-b" x="1190" y="500" width="120" height="140" fill="#b9770e"/>
+<rect id="bar-b" x="1190" y="500" width="120" height="140" fill="#f0a500"/>
 <text id="bar-b-value" x="1250" y="490" font-family="sans-serif" font-size="18" text-anchor="middle" fill="#1f2933">0.35 mm</text>
 <text id="bar-b-label" x="1250" y="666" font-family="sans-serif" font-size="18" text-anchor="middle" fill="#1f2933">B</text>
 <text id="axis-unit" x="800" y="694" font-family="sans-serif" font-size="16" fill="#52606d">挠度（mm） · 虚构示例</text>
@@ -43,7 +43,7 @@
 <text id="legend-title" x="1200" y="140" font-family="sans-serif" font-size="16" font-weight="bold" fill="#1f2933">图例</text>
 <rect id="legend-swatch-a" x="1200" y="156" width="24" height="16" fill="#0b3d91"/>
 <text id="legend-text-a" x="1236" y="170" font-family="sans-serif" font-size="15" fill="#1f2933">对象 A 的量</text>
-<rect id="legend-swatch-b" x="1200" y="184" width="24" height="16" fill="#b9770e"/>
+<rect id="legend-swatch-b" x="1200" y="184" width="24" height="16" fill="#f0a500"/>
 <text id="legend-text-b" x="1236" y="198" font-family="sans-serif" font-size="15" fill="#1f2933">对象 B 的量</text>
 <text id="legend-text-note" x="1200" y="232" font-family="sans-serif" font-size="14" fill="#52606d">蓝橙配色灰度可分辨；仍建议加直标</text>
 <text id="legend-text-note2" x="1200" y="256" font-family="sans-serif" font-size="14" fill="#52606d">颜色之外请再加形状或直标</text>
@@ -55,3 +55,4 @@
 <text id="source-note" x="70" y="660" font-family="sans-serif" font-size="14" fill="#52606d">来源：请填原始材料和定位</text>
 </g>
 </svg>
+

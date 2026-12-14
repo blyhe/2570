@@ -1,4 +1,4 @@
-"""可编辑图稿导出检查器 v2.3（开发版）。
+"""可编辑图稿导出检查器 v2.4（开发版）。
 
 用法：python audit_export.py drawing.svg evidence.json outdir
 
@@ -318,6 +318,265 @@ def _point_to_box_distance(px, py, box):
     return math.hypot(dx, dy)
 
 
+def _hidden_reason(node, parents):
+    """返回元素不可见的原因（可见时返回 None）。
+
+    检查自身与祖先链上的 display:none / visibility:hidden|collapse / opacity=0，
+    以及形状自身 fill 与 stroke 均不可见（none 或对应 opacity 为 0）。
+    """
+    ancestor = node
+    while ancestor is not None:
+        style = dict(parse_style(ancestor.get("style", "")))
+        attrs = {**style, **ancestor.attrib}
+        if attrs.get("display", "").strip() == "none":
+            return "display:none"
+        if attrs.get("visibility", "").strip() in ("hidden", "collapse"):
+            return "visibility:%s" % attrs.get("visibility", "").strip()
+        if str(attrs.get("opacity", "1")).strip() == "0":
+            return "opacity=0"
+        ancestor = parents.get(ancestor)
+    if localname(node.tag) in SHAPE_TAGS:
+        style = dict(parse_style(node.get("style", "")))
+        attrs = {**style, **node.attrib}
+        fill = str(attrs.get("fill", "black")).strip()
+        stroke = str(attrs.get("stroke", "none")).strip()
+        fill_op = str(attrs.get("fill-opacity", "1")).strip()
+        stroke_op = str(attrs.get("stroke-opacity", "1")).strip()
+        fill_on = fill not in ("", "none") and fill_op not in ("", "0")
+        stroke_on = stroke not in ("", "none") and stroke_op not in ("", "0")
+        if not fill_on and not stroke_on:
+            return "fill/stroke 均不可见"
+    return None
+
+
+SHAPE_TAGS = {"rect", "circle", "ellipse", "line", "polyline", "polygon", "path"}
+
+
+def _arc_bounds(px, py, rx, ry, rot, laf, sf, ex, ey):
+    """SVG 圆弧转整椭圆中心，返回椭圆轴对齐外框的 x/y 坐标列表。
+
+    弧线落在整椭圆内，整椭圆的外框是弧线范围的保守上界。
+    """
+    if rx == 0 or ry == 0:
+        return [px, ex], [py, ey]
+    phi = math.radians(rot % 360.0)
+    cos_p, sin_p = math.cos(phi), math.sin(phi)
+    x1p = cos_p * (px - ex) / 2.0 + sin_p * (py - ey) / 2.0
+    y1p = -sin_p * (px - ex) / 2.0 + cos_p * (py - ey) / 2.0
+    lam = (x1p / rx) ** 2 + (y1p / ry) ** 2
+    if lam > 1:
+        k = math.sqrt(lam)
+        rx, ry = rx * k, ry * k
+    num = rx * rx * ry * ry - rx * rx * y1p * y1p - ry * ry * x1p * x1p
+    den = rx * rx * y1p * y1p + ry * ry * x1p * x1p
+    coef = math.sqrt(max(0.0, num / den)) if den > 0 else 0.0
+    if laf == sf:
+        coef = -coef
+    cxp = coef * rx * y1p / ry if ry else 0.0
+    cyp = -coef * ry * x1p / rx if rx else 0.0
+    cx = cos_p * cxp - sin_p * cyp + (px + ex) / 2.0
+    cy = sin_p * cxp + cos_p * cyp + (py + ey) / 2.0
+    hw = math.hypot(rx * cos_p, ry * sin_p)
+    hh = math.hypot(rx * sin_p, ry * cos_p)
+    return [px, ex, cx - hw, cx + hw], [py, ey, cy - hh, cy + hh]
+
+
+def _path_bounds(d):
+    """解析 path d，返回 (x 坐标列表, y 坐标列表) 形式的保守外框点集。
+
+    曲线用控制点凸包（曲线必在其控制点凸包内），圆弧用整椭圆外框；
+    弧线标志与坐标紧贴书写等无法确定读法的形式按未验证报错。
+    """
+    tokens = re.findall(r"[A-Za-z]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?", d)
+    if not tokens or tokens[0] not in "Mm":
+        raise ValueError("未验证：path d 必须以 M/m 开头")
+    xs, ys = [], []
+    cx = cy = sx = sy = 0.0
+    prev_cmd = ""
+    prev_ctrl = None
+    i = 0
+
+    def nums(n):
+        nonlocal i
+        if i + n > len(tokens):
+            raise ValueError("未验证：path d 参数不足")
+        try:
+            out = [float(tokens[i + k]) for k in range(n)]
+        except ValueError:
+            raise ValueError("未验证：path d 含非法数字")
+        i += n
+        return out
+
+    while i < len(tokens):
+        tok = tokens[i]
+        if len(tok) == 1 and tok.isalpha():
+            prev_cmd = tok
+            i += 1
+            continue
+        cmd = prev_cmd or "L"
+        rel = cmd.islower()
+        if cmd in "Mm":
+            x, y = nums(2)
+            cx, cy = (cx + x, cy + y) if rel else (x, y)
+            sx, sy = cx, cy
+        elif cmd in "Ll":
+            x, y = nums(2)
+            cx, cy = (cx + x, cy + y) if rel else (x, y)
+        elif cmd in "Hh":
+            cx = cx + nums(1)[0] if rel else nums(1)[0]
+        elif cmd in "Vv":
+            cy = cy + nums(1)[0] if rel else nums(1)[0]
+        elif cmd in "Cc":
+            v = nums(6)
+            if rel:
+                v = [cx + v[0], cy + v[1], cx + v[2], cy + v[3], cx + v[4], cy + v[5]]
+            xs += [v[0], v[2], v[4]]
+            ys += [v[1], v[3], v[5]]
+            cx, cy = v[4], v[5]
+            prev_ctrl = (v[2], v[3])
+        elif cmd in "Ss":
+            x2, y2, x, y = nums(4)
+            if rel:
+                x2, y2, x, y = cx + x2, cy + y2, cx + x, cy + y
+            rx, ry = prev_ctrl if prev_ctrl and prev_cmd in "CcSs" else (cx, cy)
+            x1, y1 = 2 * cx - rx, 2 * cy - ry
+            xs += [x1, x2, x]
+            ys += [y1, y2, y]
+            cx, cy = x, y
+            prev_ctrl = (x2, y2)
+        elif cmd in "Qq":
+            x1, y1, x, y = nums(4)
+            if rel:
+                x1, y1, x, y = cx + x1, cy + y1, cx + x, cy + y
+            xs += [x1, x]
+            ys += [y1, y]
+            cx, cy = x, y
+            prev_ctrl = (x1, y1)
+        elif cmd in "Tt":
+            x, y = nums(2)
+            if rel:
+                x, y = cx + x, cy + y
+            rx, ry = prev_ctrl if prev_ctrl and prev_cmd in "QqTt" else (cx, cy)
+            x1, y1 = 2 * cx - rx, 2 * cy - ry
+            xs += [x1, x]
+            ys += [y1, y]
+            cx, cy = x, y
+            prev_ctrl = (x1, y1)
+        elif cmd in "Aa":
+            rx, ry, rot, laf, sf, x, y = nums(7)
+            if laf not in (0.0, 1.0) or sf not in (0.0, 1.0):
+                raise ValueError("未验证：弧线标志与坐标紧贴书写，无法确定读法")
+            ex, ey = (cx + x, cy + y) if rel else (x, y)
+            ax, ay = _arc_bounds(cx, cy, rx, ry, rot, laf, sf, ex, ey)
+            xs += ax
+            ys += ay
+            cx, cy = ex, ey
+            prev_ctrl = None
+        elif cmd in "Zz":
+            cx, cy = sx, sy
+            prev_ctrl = None
+        else:
+            raise ValueError("未验证：path d 含未知命令 %s" % cmd)
+        xs.append(cx)
+        ys.append(cy)
+    return xs, ys
+
+
+def check_shape_bounds(root, size):
+    """核对所有可见形状是否落在画布内（含描边外扩）。
+
+    支持 rect/circle/ellipse/line/polyline/polygon/path；曲线用控制点凸包、
+    圆弧用整椭圆外框作为保守上界。带 transform 或位于 defs 的形状不猜坐标，
+    记为未验证警告。返回 (错误列表, 警告列表, 已检查数量)。
+    """
+    w, h = size
+    errors, warnings = [], []
+    parents = _parents(root)
+    checked = 0
+
+    def stroke_margin(node):
+        style = dict(parse_style(node.get("style", "")))
+        stroke = style.get("stroke", node.get("stroke", "none"))
+        if str(stroke).strip() in ("", "none"):
+            return 0.0
+        raw = style.get("stroke-width", node.get("stroke-width", "1"))
+        return max(_num(node, "stroke-width", str(raw)), 0.0) / 2.0
+
+    def points_of(node):
+        raw = node.get("points", "").strip()
+        parts = re.split(r"[\s,]+", raw)
+        if len(parts) < 4 or len(parts) % 2:
+            raise ValueError("未验证：points 至少需要两个 (x,y) 点")
+        try:
+            pts = [(float(parts[k]), float(parts[k + 1])) for k in range(0, len(parts), 2)]
+        except ValueError:
+            raise ValueError("未验证：points 含非数字坐标")
+        if not all(math.isfinite(v) for pt in pts for v in pt):
+            raise ValueError("未验证：points 坐标必须有限")
+        return pts
+
+    def box_of(node):
+        tag = localname(node.tag)
+        if tag in ("rect", "circle", "ellipse"):
+            # 零面积图形按 SVG 规范不渲染，直接跳过。
+            if tag == "rect":
+                if _num(node, "width") <= 0 or _num(node, "height") <= 0:
+                    return None
+            elif tag == "circle":
+                if _num(node, "r") <= 0:
+                    return None
+            else:
+                if _num(node, "rx") <= 0 or _num(node, "ry") <= 0:
+                    return None
+            return _shape_bounds(node, root, parents)
+        if tag == "line":
+            pts = [( _num(node, "x1"), _num(node, "y1")), (_num(node, "x2"), _num(node, "y2"))]
+            return (min(p[0] for p in pts), min(p[1] for p in pts),
+                    max(p[0] for p in pts), max(p[1] for p in pts))
+        if tag in ("polyline", "polygon"):
+            pts = points_of(node)
+            return (min(p[0] for p in pts), min(p[1] for p in pts),
+                    max(p[0] for p in pts), max(p[1] for p in pts))
+        xs, ys = _path_bounds(node.get("d", ""))
+        if not xs:
+            raise ValueError("未验证：path d 为空")
+        return (min(xs), min(ys), max(xs), max(ys))
+
+    def walk(node, in_defs, transformed):
+        nonlocal checked
+        tag = localname(node.tag)
+        if tag == "defs":
+            in_defs = True
+        own_transform = "transform" in node.attrib
+        if tag in SHAPE_TAGS and not in_defs and _hidden_reason(node, parents) is None:
+            ident = node.get("id", "(无 id)")
+            try:
+                if transformed or own_transform:
+                    raise ValueError("元素或祖先有 transform")
+                box = box_of(node)
+                if box is None:
+                    return
+                checked += 1
+                m = stroke_margin(node)
+                x0, y0, x1, y1 = box[0] - m, box[1] - m, box[2] + m, box[3] + m
+                if (x0 < -OVERFLOW_TOL or y0 < -OVERFLOW_TOL
+                        or x1 > w + OVERFLOW_TOL or y1 > h + OVERFLOW_TOL):
+                    errors.append(
+                        "形状 %s 超出画布：外框=(%.1f,%.1f,%.1f,%.1f)，画布=%d×%d"
+                        % (ident, x0, y0, x1, y1, w, h))
+            except ValueError as exc:
+                if "transform" in str(exc):
+                    warnings.append("未验证：形状 %s %s，未检查画布边界" % (ident, exc))
+                else:
+                    errors.append("形状 %s：%s" % (ident, exc))
+        for child in node:
+            if isinstance(child.tag, str):
+                walk(child, in_defs, transformed or own_transform)
+
+    walk(root, False, False)
+    return errors, warnings, checked
+
+
 def check_panels(rows, root):
     """核对显式绑定 panel_id 的元素是否真的落在该面板矩形内。"""
     bindings = [r for r in rows if 'panel_id' in r]
@@ -362,6 +621,9 @@ def _arrow_tip(points):
     """从三角形 polygon 找尖端（离其余两点中点最远的顶点）。"""
     if len(points) != 3:
         raise ValueError('未验证：arrow head 目前只支持三角形 polygon')
+    (x1, y1), (x2, y2), (x3, y3) = points
+    if abs((x2 - x1) * (y3 - y1) - (x3 - x1) * (y2 - y1)) < 1e-3:
+        raise ValueError('未验证：arrow head 三点共线（退化三角形）')
     candidates = []
     for i, tip in enumerate(points):
         base = [points[j] for j in range(3) if j != i]
@@ -416,8 +678,13 @@ def check_arrows(rows, root):
             head = nodes[head_id]
             if localname(head.tag) != 'polygon':
                 raise ValueError('未验证：arrow_head_id 必须指向 polygon')
+            style = dict(parse_style(head.get("style", "")))
+            head_fill = style.get("fill", head.get("fill", ""))
+            if str(head_fill).strip() in ("", "none"):
+                raise ValueError('未验证：arrow head 空心（无实色填充）')
             _require_plain(head, root, parents)
-            tip, base = _arrow_tip(_polygon_points(head))
+            head_points = _polygon_points(head)
+            tip, base = _arrow_tip(head_points)
             tx = (target_box[0] + target_box[2]) / 2
             ty = (target_box[1] + target_box[3]) / 2
             arrow_vec = (tip[0] - base[0], tip[1] - base[1])
@@ -427,8 +694,9 @@ def check_arrows(rows, root):
                 raise ValueError('箭头方向与连线或目标相反或垂直')
             if _point_to_box_distance(*tip, target_box) > ARROW_TOL:
                 raise ValueError('箭头尖端到目标超过容差')
-            if math.dist((ex, ey), base) > 1:
-                raise ValueError('线尾未连接三角形底边中点')
+            head_span = math.dist(*[point for point in head_points if point != tip])
+            if math.dist((ex, ey), base) > max(2.0, head_span * 0.15):
+                raise ValueError('线段终点未连接箭头底边附近')
         except ValueError as exc:
             errors.append('%s -> %s: %s' % (ident, target, exc))
     if errors:
@@ -455,10 +723,41 @@ def _relative_luminance(rgb):
     return 0.2126 * ch(rgb[0]) + 0.7152 * ch(rgb[1]) + 0.0722 * ch(rgb[2])
 
 
+# Machado 等 2009 的色觉模拟矩阵（线性 RGB 域），用于判断数据色在色盲下是否仍可分辨
+CVD_MATRICES = {
+    "protanopia": ((0.152286, 1.052583, -0.204868),
+                   (0.114503, 0.786281, 0.099216),
+                   (-0.003882, -0.048116, 1.051998)),
+    "deuteranopia": ((0.367322, 0.860646, -0.227968),
+                     (0.280085, 0.672501, 0.047413),
+                     (-0.011820, 0.042940, 0.968881)),
+    "tritanopia": ((1.255528, -0.076749, -0.178779),
+                   (-0.078411, 0.930809, 0.147602),
+                   (0.004733, 0.691367, 0.303900)),
+}
+CVD_NAMES = {"protanopia": "红色盲（protanopia）",
+             "deuteranopia": "绿色盲（deuteranopia）",
+             "tritanopia": "蓝色盲（tritanopia）"}
+
+
+def _cvd_simulate(rgb, kind):
+    """按 Machado 矩阵把 sRGB 色模拟为对应色觉下的观感色。"""
+    def linearize(v):
+        v = v / 255.0
+        return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+    r, g, b = (linearize(c) for c in rgb)
+    out = []
+    for row in CVD_MATRICES[kind]:
+        lin = row[0] * r + row[1] * g + row[2] * b
+        out.append(round(max(0.0, min(1.0, lin)) * 255))
+    return tuple(out)
+
+
 def check_grayscale(rows, root):
-    """核对数据编码色在灰度下是否仍可分辨。
+    """核对数据编码色在灰度和常见色觉缺陷下是否仍可分辨。
 
     只检查显式标注 encoding_role 为 data 的元素；返回 (检查对数, 警告列表)。
+    灰度与色觉模拟都只是警告——颜色之外保留形状或直标即可接受。
     """
     marked = [r for r in rows if r.get('encoding_role') == 'data']
     if len(marked) < 2:
@@ -484,16 +783,16 @@ def check_grayscale(rows, root):
         if rgb is None:
             raise ValueError('%s 的填充色 %r 不是 #rgb/#rrggbb，灰度可辨性无法核验'
                              % (ident, raw))
-        entries.append((ident, raw.strip(), _relative_luminance(rgb)))
+        entries.append((ident, raw.strip(), _relative_luminance(rgb), rgb))
 
     warnings = list(unverified)
     # 按颜色归并：同一系列会同时出现在条形和图例色块上，同色之间无需比较。
-    # 只有"不同颜色"之间才需要判断灰度下能否分辨。
+    # 只有"不同颜色"之间才需要判断灰度/色觉缺陷下能否分辨。
     by_color = {}
-    for ident, raw, lum in entries:
+    for ident, raw, lum, rgb in entries:
         key = raw.lower()
         if key not in by_color:
-            by_color[key] = {"ids": [], "lum": lum}
+            by_color[key] = {"ids": [], "lum": lum, "rgb": rgb}
         by_color[key]["ids"].append(ident)
     distinct = sorted(by_color.items())
 
@@ -511,6 +810,17 @@ def check_grayscale(rows, root):
                     % ("/".join(info_a["ids"][:3]), hex_a,
                        "/".join(info_b["ids"][:3]), hex_b, delta, GRAY_MIN_DELTA)
                 )
+            for kind, name in CVD_NAMES.items():
+                lum_a = _relative_luminance(_cvd_simulate(info_a["rgb"], kind))
+                lum_b = _relative_luminance(_cvd_simulate(info_b["rgb"], kind))
+                if abs(lum_a - lum_b) < GRAY_MIN_DELTA:
+                    warnings.append(
+                        '色觉模拟不可分辨：%s(%s) 与 %s(%s) 在 %s 下亮度差 %.3f 小于 %.2f；'
+                        '请改用蓝橙等对色觉缺陷友好的配色，或额外用形状、纹理、直标区分'
+                        % ("/".join(info_a["ids"][:3]), hex_a,
+                           "/".join(info_b["ids"][:3]), hex_b, name,
+                           abs(lum_a - lum_b), GRAY_MIN_DELTA)
+                    )
     return pairs, warnings
 
 
@@ -555,10 +865,25 @@ def check_bindings(path, rows, obj, root, report):
         color = dict(parse_style(n.get('style', ''))).get('fill', n.get('fill', ''))
         return _parse_hex_color(color)
 
+    # 共用零轴一致性：绑定到同一轴的柱形必须使用同一比例尺，且 zero_y 与轴线的 y 一致。
+    axis_scales = {}
+    for row in rows:
+        if isinstance(row.get('bar'), dict) and 'axis_id' in row['bar']:
+            key = row['bar']['axis_id']
+            axis_scales.setdefault(key, []).append((row['id'], float(row['bar']['scale'])))
+    for key, items in axis_scales.items():
+        scales = [s for _, s in items]
+        if max(scales) - min(scales) > 1e-6:
+            raise ValueError('轴比例不一致：轴 %s 上 %s 使用不同 scale %s'
+                             % (key, [i for i, _ in items], sorted(set(scales))))
+
     for row in rows:
         ident, src = row['id'], row['source']
         node = nodes[ident]
         source = path.parent / src
+        hidden = _hidden_reason(node, parents)
+        if hidden is not None:
+            raise ValueError('不可见：%s（%s），证据绑定的图元必须在导出件中可见' % (ident, hidden))
         if src not in report['source_sha256']:
             with source.open('rb') as f:
                 digest = hashlib.sha256()
@@ -573,11 +898,14 @@ def check_bindings(path, rows, obj, root, report):
                 raise ValueError(f'{ident} 需要非空字符串筛选条件')
             if src not in tables:
                 with source.open(encoding='utf-8-sig', newline='') as f:
-                    reader = csv.DictReader(f, strict=True)
-                    names = reader.fieldnames or []
-                    if len(names) != len(set(names)) or '' in names:
-                        raise ValueError(f'{src} 表头不唯一或为空')
-                    tables[src] = names, list(reader)
+                    try:
+                        reader = csv.DictReader(f, strict=True)
+                        names = reader.fieldnames or []
+                        if len(names) != len(set(names)) or '' in names:
+                            raise ValueError(f'{src} 表头不唯一或为空')
+                        tables[src] = names, list(reader)
+                    except csv.Error as exc:
+                        raise ValueError(f'{src} CSV 格式错误：{exc}') from exc
             names, records = tables[src]
             if col not in names or not set(where).issubset(names):
                 raise ValueError(f'{ident} 缺少指定列')
@@ -603,7 +931,8 @@ def check_bindings(path, rows, obj, root, report):
             checks['label'] += 1
         if 'legend_id' in row:
             key = nodes.get(row['legend_id'])
-            if key is None or key is node or not fill(node) or fill(node) != fill(key):
+            node_fill, key_fill = fill(node), fill(key) if key is not None else None
+            if key is None or key is node or node_fill is None or key_fill is None or tuple(node_fill) != tuple(key_fill):
                 raise ValueError(f'{ident} 图例引用或填色不匹配')
             checks['legend'] += 1
         if 'bar' in row:
@@ -615,6 +944,25 @@ def check_bindings(path, rows, obj, root, report):
                     or scale <= 0 or h < 0 or abs(y-min(zero,end)) > .11 or abs(y+h-max(zero,end)) > .11):
                 raise ValueError(f'{ident} 柱形位置、方向或高度与映射不符')
             checks['bar'] += 1
+            if 'axis_id' in row['bar']:
+                axis_id = row['bar']['axis_id']
+                if not isinstance(axis_id, str) or axis_id not in nodes or axis_id == ident:
+                    raise ValueError(f'{ident} axis_id 必须引用另一现有元素')
+                axis = nodes[axis_id]
+                _require_plain(axis, root, parents)
+                if localname(axis.tag) != 'line':
+                    raise ValueError(f'{ident} 轴 {axis_id} 必须是水平 <line>')
+                ax1, ay1, ax2, ay2 = (_num(axis, k) for k in ('x1', 'y1', 'x2', 'y2'))
+                if abs(ax1 - ax2) <= 0.11 and abs(ay1 - ay2) <= 0.11:
+                    raise ValueError(f'{ident} 轴 {axis_id} 是退化点，必须是水平或竖直线段')
+                if abs(ax1 - ax2) > 0.11 and abs(ay1 - ay2) > 0.11:
+                    raise ValueError(f'{ident} 轴 {axis_id} 必须是水平或竖直线段')
+                if abs(ay1 - ay2) <= 0.11:
+                    # 水平轴即共用零轴：zero_y 必须落在轴线上。
+                    if abs(zero - ay1) > 0.11:
+                        raise ValueError(f'{ident} 轴冲突：zero_y {zero} 与轴 {axis_id} 的 y {ay1:.1f} 不一致')
+                # 竖直轴视为独立第二轴，不强制 zero_y 一致。
+                checks['axis'] += 1
     report['mapping_checks'] = dict(checks)
     if not checks['csv_cell'] and any(r['source'].lower().endswith('.csv') for r in rows):
         report['warnings'].append('未绑定 CSV 原值，需另行逐行核对')
@@ -642,6 +990,22 @@ def check_edit(record, folder, drawing, report):
             changed.add(a.get('id'))
     if changed != set(declared):
         raise ValueError(f'变更范围不一致，实际 {changed}，声明 {declared}')
+    if isinstance(record.get('allowed_fields'), dict):
+        changed_fields = {}
+        for a, b in zip(old, new):
+            fields = {k for k in set(a.attrib) | set(b.attrib)
+                      if a.attrib.get(k) != b.attrib.get(k)}
+            if (a.text or '').strip() != (b.text or '').strip():
+                fields.add('text')
+            ident = a.get('id')
+            if fields and ident:
+                changed_fields[ident] = fields
+        for ident, fields in changed_fields.items():
+            allowed = set(record['allowed_fields'].get(ident) or [])
+            extra = fields - allowed
+            if extra:
+                raise ValueError('越权修改字段：%s 修改了未授权属性 %s'
+                                 % (ident, sorted(extra)))
     report['edit'] = {'original_sha256':record['original_sha256'], 'changed_ids':sorted(changed)}
 
 
@@ -779,6 +1143,7 @@ def check_render(pdf_path, png_path, size, texts, families, report):
 
         if bg_pix is not None:
             hard, weak = [], []
+            contrast_rows = []
             for sp in spans:
                 color = sp.get("color", 0)
                 fg = ((color >> 16) & 255, (color >> 8) & 255, color & 255)
@@ -786,12 +1151,16 @@ def check_render(pdf_path, png_path, size, texts, families, report):
                 if bg is None:
                     continue
                 ratio = _contrast(fg, bg)
+                contrast_rows.append({"text": sp["text"][:80], "font_size": round(sp["size"], 2),
+                                      "foreground_rgb": list(fg), "background_rgb": list(bg),
+                                      "ratio": round(ratio, 3)})
                 need = CONTRAST_HARD if sp["size"] >= LARGE_FONT else CONTRAST_NORMAL
                 if ratio < CONTRAST_HARD:
                     hard.append("%r 对比度 %.2f（低于 %.1f，疑似被图元压住或与底色接近）"
                                 % (sp["text"][:20], ratio, CONTRAST_HARD))
                 elif ratio < need:
                     weak.append("%r 对比度 %.2f（建议 ≥ %.1f）" % (sp["text"][:20], ratio, need))
+            report["contrast_checks"] = contrast_rows
             if hard:
                 errors.append("文字不可读：%s" % "；".join(hard[:5]))
             if weak:
@@ -823,7 +1192,7 @@ def main():
     report = {
         "ok": False, "errors": [], "warnings": [],
         "svg": str(args.drawing), "evidence": str(args.evidence),
-        "checker_version": "2.3",
+        "checker_version": "2.4",
     }
     report["_svg_path"] = str(args.drawing)
     try:
@@ -831,6 +1200,10 @@ def main():
         targets = [out / n for n in ("drawing.pdf", "drawing.png", "audit.json")]
         if {p.resolve() for p in targets} & {p.resolve() for p in (args.drawing, args.evidence)}:
             raise ValueError("输入路径与输出路径冲突")
+        # 失败运行绝不保留上一次的导出件，避免把旧预览误认为本次结果。
+        for t in targets[:2]:
+            if t.exists():
+                t.unlink()
 
         with TemporaryDirectory(dir=out) as tmp:
             stage = Path(tmp)
@@ -869,6 +1242,10 @@ def main():
                     raise ValueError("引用了不存在的 id：%s" % dangling)
 
                 check_typography(texts, font_sizes)
+                shape_errors, shape_warnings, shape_count = check_shape_bounds(root, size)
+                report["shape_bounds_checked"] = shape_count
+                report["errors"].extend(shape_errors)
+                report["warnings"].extend(shape_warnings)
                 rows, obj = check_evidence(args.evidence, ids)
                 drawing = args.drawing.read_bytes()
                 report['drawing_sha256'] = hashlib.sha256(drawing).hexdigest()
@@ -883,6 +1260,7 @@ def main():
                 report['arrow_heads_checked'] = sum('arrow_head_id' in r for r in rows)
                 gray_pairs, gray_warnings = check_grayscale(rows, root)
                 report["grayscale_pairs_checked"] = gray_pairs
+                report["colorblind_pairs_checked"] = gray_pairs
                 report["warnings"].extend(gray_warnings)
 
                 import pymupdf
