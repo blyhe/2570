@@ -1,4 +1,4 @@
-"""可编辑图稿导出检查器 v2.4（开发版）。
+"""可编辑图稿导出检查器 v2.5（开发版）。
 
 用法：python audit_export.py drawing.svg evidence.json outdir
 
@@ -285,7 +285,7 @@ def _require_plain(node, root, parents):
         ancestor = parents.get(ancestor)
 
 
-def _shape_bounds(node, root, parents):
+def _shape_bounds(node, root, parents, zero_bar=False):
     """返回形状在根坐标系下的外框 (x0, y0, x1, y1)。"""
     _require_plain(node, root, parents)
     tag = localname(node.tag)
@@ -293,7 +293,7 @@ def _shape_bounds(node, root, parents):
         x, y = _num(node, 'x'), _num(node, 'y')
         w, h = _num(node, 'width'), _num(node, 'height')
         box = (x, y, x + w, y + h)
-        if min(w, h) <= 0:
+        if w <= 0 or h < 0 or (h == 0 and not zero_bar):
             raise ValueError('未验证：矩形宽高必须为正')
     elif tag in ('circle', 'ellipse'):
         cx, cy = _num(node, 'cx'), _num(node, 'cy')
@@ -335,15 +335,17 @@ def _hidden_reason(node, parents):
         if str(attrs.get("opacity", "1")).strip() == "0":
             return "opacity=0"
         ancestor = parents.get(ancestor)
-    if localname(node.tag) in SHAPE_TAGS:
+    tag = localname(node.tag)
+    if tag in SHAPE_TAGS:
         style = dict(parse_style(node.get("style", "")))
         attrs = {**style, **node.attrib}
         fill = str(attrs.get("fill", "black")).strip()
         stroke = str(attrs.get("stroke", "none")).strip()
         fill_op = str(attrs.get("fill-opacity", "1")).strip()
         stroke_op = str(attrs.get("stroke-opacity", "1")).strip()
-        fill_on = fill not in ("", "none") and fill_op not in ("", "0")
-        stroke_on = stroke not in ("", "none") and stroke_op not in ("", "0")
+        stroke_width = str(attrs.get("stroke-width", "1")).strip()
+        fill_on = tag not in {"line", "polyline"} and fill not in ("", "none") and fill_op not in ("", "0")
+        stroke_on = stroke not in ("", "none") and stroke_op not in ("", "0") and stroke_width not in ("", "0", "0.0")
         if not fill_on and not stroke_on:
             return "fill/stroke 均不可见"
     return None
@@ -591,7 +593,7 @@ def check_panels(rows, root):
         try:
             if not isinstance(panel, str) or panel not in nodes or panel == ident:
                 raise ValueError('panel_id 必须引用另一现有面板矩形')
-            b = _shape_bounds(nodes[ident], root, parents)
+            b = _shape_bounds(nodes[ident], root, parents, 'bar' in row and float(row['value']) == 0)
             p = _shape_bounds(nodes[panel], root, parents)
             if not (p[0] <= b[0] and p[1] <= b[1] and b[2] <= p[2] and b[3] <= p[3]):
                 raise ValueError('越界：元素 %s，面板 %s' % (b, p))
@@ -641,7 +643,13 @@ def check_arrows(rows, root):
 
     只接受三角形 polygon 箭头头，受支持边界之外明确报未验证。
     """
-    bindings = [r for r in rows if 'target_id' in r or 'arrow_head_id' in r]
+    bindings = [r for r in rows if any(k in r for k in ('target_id','arrow_head_id','source_id'))]
+    links, owners = {}, {}
+    for r in bindings:
+        edge, head = r['id'], r.get('arrow_head_id')
+        link = (r.get('source_id'), r.get('target_id'), head)
+        if links.setdefault(edge, link) != link or (head and owners.setdefault(head, edge) != edge):
+            raise ValueError('同一连线或箭头存在冲突绑定：%s' % edge)
     if any('target_id' not in r for r in bindings):
         raise ValueError('箭头缺少 target_id')
     if not bindings:
@@ -659,11 +667,22 @@ def check_arrows(rows, root):
             if localname(node.tag) != 'line':
                 raise ValueError('未验证：只支持 line 的端点判定')
             _require_plain(node, root, parents)
+            if _hidden_reason(node, parents):
+                raise ValueError('未验证：关联线不可见')
+            if _hidden_reason(nodes[target], parents):
+                raise ValueError('未验证：关联目标不可见')
             sx, sy = _num(node, 'x1'), _num(node, 'y1')
             ex, ey = _num(node, 'x2'), _num(node, 'y2')
             target_box = _shape_bounds(nodes[target], root, parents)
             if not all(map(math.isfinite, (sx, sy, ex, ey))) or (sx, sy) == (ex, ey):
                 raise ValueError('连线坐标无效或长度为零')
+            if 'source_id' in row:
+                origin = nodes.get(row['source_id'])
+                if origin is None or origin is nodes[target] or _hidden_reason(origin, parents):
+                    raise ValueError('来源实体不存在、不可见或与目标相同')
+                box = _shape_bounds(origin, root, parents)
+                if _point_to_box_distance(sx, sy, box) > ARROW_TOL or min(sx-box[0],box[2]-sx,sy-box[1],box[3]-sy) > ARROW_TOL:
+                    raise ValueError('连线起点偏离来源实体边界')
             endpoint_dist = _point_to_box_distance(ex, ey, target_box)
             if 'arrow_head_id' not in row and endpoint_dist > ARROW_TOL:
                 raise ValueError(
@@ -680,9 +699,11 @@ def check_arrows(rows, root):
                 raise ValueError('未验证：arrow_head_id 必须指向 polygon')
             style = dict(parse_style(head.get("style", "")))
             head_fill = style.get("fill", head.get("fill", ""))
+            _require_plain(head, root, parents)
+            if _hidden_reason(head, parents) or float(style.get('fill-opacity', head.get('fill-opacity','1'))) <= 0:
+                raise ValueError('箭头不可见或无填充')
             if str(head_fill).strip() in ("", "none"):
                 raise ValueError('未验证：arrow head 空心（无实色填充）')
-            _require_plain(head, root, parents)
             head_points = _polygon_points(head)
             tip, base = _arrow_tip(head_points)
             tx = (target_box[0] + target_box[2]) / 2
@@ -690,11 +711,40 @@ def check_arrows(rows, root):
             arrow_vec = (tip[0] - base[0], tip[1] - base[1])
             target_vec = (tx - sx, ty - sy)
             dot = arrow_vec[0] * target_vec[0] + arrow_vec[1] * target_vec[1]
-            if dot <= 0 or arrow_vec[0]*(ex-sx) + arrow_vec[1]*(ey-sy) <= 0:
-                raise ValueError('箭头方向与连线或目标相反或垂直')
+            head_span = math.dist(*[point for point in head_points if point != tip])
+            arrow_len = math.hypot(*arrow_vec)
+            alignment = arrow_vec[0]*(ex-sx) + arrow_vec[1]*(ey-sy)
+            if dot <= 0 or alignment < math.cos(math.radians(10))*arrow_len*math.hypot(ex-sx,ey-sy):
+                raise ValueError('箭头方向与连线或目标不一致')
+            tip_projection = (tip[0] - sx) * arrow_vec[0] + (tip[1] - sy) * arrow_vec[1]
+            target_projection = (tx - sx) * arrow_vec[0] + (ty - sy) * arrow_vec[1]
+            if target_projection <= tip_projection:
+                raise ValueError('箭头已越过目标中心或正背离目标')
             if _point_to_box_distance(*tip, target_box) > ARROW_TOL:
                 raise ValueError('箭头尖端到目标超过容差')
-            head_span = math.dist(*[point for point in head_points if point != tip])
+            # 从尖端向前投射，避免仅凭外接框距离放过擦边或掠过目标的箭头。
+            dx, dy = (v / arrow_len for v in arrow_vec)
+            if localname(nodes[target].tag) == 'rect':
+                low, high = -1.0, ARROW_TOL
+                for pos, velocity, lo, hi in zip(tip, (dx,dy), target_box[:2], target_box[2:]):
+                    if abs(velocity) < 1e-9:
+                        if not lo <= pos <= hi:
+                            raise ValueError('箭头方向未命中目标')
+                    else:
+                        a,b = sorted(((lo-pos)/velocity,(hi-pos)/velocity))
+                        low, high = max(low,a), min(high,b)
+                if low > high or min(tip[0]-target_box[0],target_box[2]-tip[0],tip[1]-target_box[1],target_box[3]-tip[1]) > 1:
+                    raise ValueError('箭头尖端未接触目标边界')
+            else:
+                rx, ry = tx-target_box[0], ty-target_box[1]
+                x,y = (tip[0]-tx)/rx,(tip[1]-ty)/ry
+                u,v = dx/rx,dy/ry
+                a,b,c = u*u+v*v,x*u+y*v,x*x+y*y-1
+                disc = b*b-a*c
+                if disc < 0 or not -1 <= (-b-math.sqrt(disc))/a <= ARROW_TOL:
+                    raise ValueError('箭头尖端未命中目标曲面')
+            if arrow_len > max(ARROW_TOL * 2, head_span * 3):
+                raise ValueError('箭头头部长度异常，无法验证与目标的连接')
             if math.dist((ex, ey), base) > max(2.0, head_span * 0.15):
                 raise ValueError('线段终点未连接箭头底边附近')
         except ValueError as exc:
@@ -923,6 +973,14 @@ def check_bindings(path, rows, obj, root, report):
                 raise ValueError(f'{ident} 原始 CSV 值是负零，需先核查来源数据')
             if raw != value:
                 raise ValueError(f'{ident} 原值 {raw} 与证据 {value} 不同')
+            if 'series_column' in row:
+                series = hits[0][row['series_column']]
+                unit = row.get('unit','')
+                for field, expected in [('series_id',series),('legend_label_id',series),('unit_id',col+(' / '+unit if unit else ''))]:
+                    text_node = nodes.get(row.get(field))
+                    if text_node is None or localname(text_node.tag)!='text' or _hidden_reason(text_node,parents) or ''.join(text_node.itertext()) != expected:
+                        raise ValueError(f'{ident} 系列、图例或单位不符：{field}')
+                checks['series'] += 1
             checks['csv_cell'] += 1
         if 'label_id' in row or ('csv_cell' in row and localname(node.tag) == 'text'):
             label = nodes.get(row.get('label_id', ident))
@@ -963,6 +1021,17 @@ def check_bindings(path, rows, obj, root, report):
                         raise ValueError(f'{ident} 轴冲突：zero_y {zero} 与轴 {axis_id} 的 y {ay1:.1f} 不一致')
                 # 竖直轴视为独立第二轴，不强制 zero_y 一致。
                 checks['axis'] += 1
+    axes = {r['bar']['axis_id']: r['bar'] for r in rows if 'axis_id' in r.get('bar', {})}
+    for tick in obj.get('axis_ticks', []):
+        axis = axes[tick['axis_id']]
+        label = nodes[tick['id']]
+        _require_plain(label, root, parents)
+        expected = float(axis['zero_y']) - tick['value']*float(axis['scale']) + tick['baseline_offset']
+        if (localname(label.tag) != 'text' or _hidden_reason(label,parents)
+                or ''.join(label.itertext()) != format(tick['value'], '.5g')
+                or abs(_num(label,'y')-expected) > .11):
+            raise ValueError('刻度值或位置与比例尺不符：'+tick['id'])
+        checks['ticks'] += 1
     report['mapping_checks'] = dict(checks)
     if not checks['csv_cell'] and any(r['source'].lower().endswith('.csv') for r in rows):
         report['warnings'].append('未绑定 CSV 原值，需另行逐行核对')
@@ -1007,6 +1076,35 @@ def check_edit(record, folder, drawing, report):
                 raise ValueError('越权修改字段：%s 修改了未授权属性 %s'
                                  % (ident, sorted(extra)))
     report['edit'] = {'original_sha256':record['original_sha256'], 'changed_ids':sorted(changed)}
+    regions = record.get('allowed_regions')
+    if regions is None:
+        report.setdefault('warnings', []).append('未提供 allowed_regions，未核验未改区域像素')
+        return
+    import pymupdf
+    from PIL import Image, ImageChops
+    size = check_canvas(ET.fromstring(drawing))
+    if check_canvas(ET.fromstring(before)) != size or not isinstance(regions, list) or not regions:
+        raise ValueError('原图与新图画布不一致或编辑区域无效')
+    collect(ET.fromstring(before))
+    def render(data):
+        with pymupdf.open(stream=data, filetype='svg') as doc:
+            pix = doc[0].get_pixmap(alpha=False)
+            if (pix.width, pix.height) != size:
+                raise ValueError('编辑像素与画布尺寸不符')
+            return Image.frombytes('RGB', size, pix.samples)
+    delta = ImageChops.difference(render(before), render(drawing))
+    mask = Image.new('1', size, 1)
+    for box in regions:
+        if not isinstance(box,list) or len(box)!=4 or not all(type(v) is int for v in box) or not (0 <= box[0] < box[2] <= size[0] and 0 <= box[1] < box[3] <= size[1]):
+            raise ValueError('编辑区域必须是画布内整数 [左,上,右,下]')
+        mask.paste(0, tuple(box))
+        delta.paste((0,0,0), tuple(box))
+    if not mask.getbbox():
+        raise ValueError('编辑区域覆盖整页，无法核验未改区域')
+    bounds = delta.getbbox()
+    report['edit'].update(allowed_regions=regions, outside_diff_bbox=bounds, pixel_verified=bounds is None)
+    if bounds:
+        raise ValueError('编辑区域外像素变化：%s' % (bounds,))
 
 
 def _normalize(s):
@@ -1191,8 +1289,8 @@ def main():
     out = args.outdir
     report = {
         "ok": False, "errors": [], "warnings": [],
-        "svg": str(args.drawing), "evidence": str(args.evidence),
-        "checker_version": "2.4",
+        "svg": args.drawing.name, "evidence": args.evidence.name,
+        "checker_version": "2.5",
     }
     report["_svg_path"] = str(args.drawing)
     try:
@@ -1297,6 +1395,7 @@ def main():
                 report["warnings"].extend(warns)
 
                 if not report["errors"]:
+                    report['artifact_sha256'] = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (png,pdf)}
                     for t in targets[:2]:
                         (stage / t.name).replace(t)
                     report["ok"] = True

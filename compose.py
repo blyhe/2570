@@ -26,7 +26,6 @@ MISSING = {"", "na", "n/a", "nan", "null", "missing", "缺测"}
 MAX_SERIES = 6
 # 面板内文字按可用宽度折行：17px 字号下 1 个字符约 17px，问题/结论面板内宽约 660px
 CLAIM_WIDTH = 37
-LEGEND_NAME_MAX = 20
 _FX = _FY = 1.0  # 由 plan.canvas 设定的缩放系数
 
 
@@ -60,8 +59,7 @@ def wrap(text, width, max_lines=6):
     if line:
         lines.append(line)
     if len(lines) > max_lines:
-        lines = lines[:max_lines]
-        lines[-1] = lines[-1][:max(1, len(lines[-1]) - 1)] + "…"
+        raise ValueError("文字超出可容纳行数 %d，不能静默截断：%s" % (max_lines, text[:100]))
     return lines
 
 
@@ -70,6 +68,7 @@ def T(ident, x, y, value, size=18, color=INK, weight="normal", anchor="start",
     lines = wrap(value, width if width is not None else max(10, int(72 - size * 1.5)),
                  max_lines)
     x, y = x * _FX, y * _FY
+    size = round(size * min(_FX, _FY), 2)
     out = [f'<text id="{ident}" x="{x:.1f}" y="{y:.1f}" fill="{color}" font-family="{FONT}" font-size="{size}px" font-weight="{weight}" text-anchor="{anchor}">']
     for i, line in enumerate(lines):
         out.append(f'<tspan x="{x:.1f}" dy="{0 if i == 0 else size * 1.35:.1f}">{escape(line)}</tspan>')
@@ -79,7 +78,7 @@ def T(ident, x, y, value, size=18, color=INK, weight="normal", anchor="start",
 
 def rect(ident, x, y, w, h, fill, stroke="none", sw=1, rx=0):
     x, y, w, h = x * _FX, y * _FY, w * _FX, h * _FY
-    return f'<rect id="{ident}" x="{x:.1f}" y="{y:.1f}" width="{max(0.1,w):.1f}" height="{max(0.1,h):.1f}" fill="{fill}" stroke="{stroke}" stroke-width="{sw}" rx="{rx}"/>'
+    return f'<rect id="{ident}" x="{x:.1f}" y="{y:.1f}" width="{max(0.1,w):.1f}" height="{h:.5f}" fill="{fill}" stroke="{stroke}" stroke-width="{sw}" rx="{rx}"/>'
 
 
 def resolve_source(src, base, outdir, copied):
@@ -97,7 +96,9 @@ def resolve_source(src, base, outdir, copied):
     if key in copied:
         return copied[key]
     if not p.is_file():
-        return "sources/plan.json"
+        if len(str(src)) == 1 and str(src).isalpha():
+            return "sources/plan.json"
+        raise ValueError("来源文件不存在：%s" % p)
     name = p.name
     target = outdir / "sources" / name
     if target.exists() and target.resolve() != p:
@@ -153,8 +154,8 @@ def main():
         except (TypeError, ValueError):
             raise ValueError("canvas 宽高必须是整数")
     cw, ch = _canvas_int(canvas.get("width"), W), _canvas_int(canvas.get("height"), H)
-    if cw < 100 or ch < 100:
-        raise ValueError("画布宽高至少为 100")
+    if cw < 800 or ch < 500:
+        raise ValueError("四面板布局画布至少 800×500；更小规格请重新排版")
     if cw > MAX_SIDE or ch > MAX_SIDE or cw * ch > MAX_PIXELS:
         raise ValueError("画布超限：%d×%d（单边 ≤ %d，总像素 ≤ %d 万）"
                          % (cw, ch, MAX_SIDE, MAX_PIXELS // 10000))
@@ -167,7 +168,7 @@ def main():
     if plan_target.resolve() != plan_path:
         shutil.copyfile(plan_path, plan_target)
     copied[str(plan_path)] = "sources/plan.json"
-    evidence = {"generator": "compose.py", "version": "2.4",
+    evidence = {"generator": "compose.py", "version": "2.5",
                 "required_ids": [], "elements": [], "records": []}
     parts = []
     for key in ("question", "method", "result", "conclusion", "conditions", "limitations"):
@@ -183,7 +184,7 @@ def main():
 
     def register_claim(key, item):
         txt, src, loc = item
-        src_rel = resolve_source(src, base, outdir, copied)
+        src_rel = resolve_source(plan_path if src == 'plan.json' else src, base, outdir, copied)
         ident = "claim-" + key
         evidence["required_ids"].append(ident)
         evidence["elements"].append({
@@ -256,32 +257,51 @@ def main():
                 try:
                     num = float(raw)
                 except ValueError:
-                    num = None
-            if num is not None and not math.isfinite(num):
-                num = None
+                    raise ValueError("CSV 数值列含非数值内容 %r（系列 %s），需要有限数值或缺测标记" % (raw, s))
+                if not math.isfinite(num):
+                    raise ValueError("CSV 数值列含非有限数值 %r（系列 %s）" % (raw, s))
             if num == 0.0 and raw.startswith("-"):
                 raise ValueError("CSV 负零值 %s（系列 %s），需先核查来源数据" % (raw, s))
             vals.append((s, raw, num, grouped[s][0]))
         finite = [abs(v) for _, _, v, _ in vals if v is not None and math.isfinite(v)]
         if not finite:
             raise ValueError("筛选后没有可绘制的有限数值")
-        maxv = max(finite) or 1.0
-        zero, chart_top, chart_bottom = 470.0, 280.0, 600.0
-        scale = min((zero - chart_top), (chart_bottom - zero)) / maxv
+        numbers = [v for _, _, v, _ in vals if v is not None]
+        lo, hi = min(0, min(numbers)), max(0, max(numbers))
+        if lo == hi:
+            hi = 1.0
+        scale = 300 / (hi-lo)
+        zero = 600 + lo*scale
+        if not math.isfinite(scale) or scale <= 0:
+            raise ValueError('数据超出线性比例尺范围')
         svg.append('<g id="layer-data">')
         svg.append(rect("result-chart-bg", 830, 245, 700, 435, "#ffffff", "#d9e2ec", 1, 10))
         svg.append('<line id="result-zero-axis" x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="#17202a" stroke-width="2"/>'
-                   % (850 * _FX, zero * _FY, 1510 * _FX, zero * _FY))
-        colors = {}
-        for i, s in enumerate(series):
-            colors[s] = BLUE if i % 2 == 0 else ORANGE
-        bar_w = min(90.0, 560.0 / max(1, len(series)))
+                   % (930 * _FX, zero * _FY, 1510 * _FX, zero * _FY))
+        svg.append(T('axis-unit', 855, 269, value_col + (' / '+unit if unit else ''), 15, MUTED, max_lines=1, width=40))
+        ticks = sorted({0.0, lo, hi, lo/2, hi/2})
+        last_y = None
+        evidence['axis_ticks'] = []
+        for j, tick in enumerate(sorted(ticks, key=abs)):
+            ty = zero - tick*scale
+            if tick and abs(ty-zero) < 28:
+                continue
+            if last_y is not None and abs(ty-last_y)<28:
+                continue
+            last_y = ty
+            tick_id = 'axis-tick-'+str(j)
+            svg.append(T(tick_id, 920, ty+5, format(tick,'.5g'), 14, MUTED, anchor='end'))
+            evidence['axis_ticks'].append(dict(id=tick_id, value=tick, axis_id='result-zero-axis', baseline_offset=5*_FY))
+            if tick:
+                svg.append(rect('grid-'+str(j),930,ty,580,1,'#d9e2ec'))
+        colors = dict(zip(series, (BLUE, ORANGE, '#087e73', '#914b85', '#bc4828', '#709ac2')))
+        bar_w = min(124.0, 360.0 / len(series))
         for i, (s, raw, num, row) in enumerate(vals):
-            cx = 850 + (i + 0.5) * 660 / len(series)
+            cx = 930 + (i + 0.5) * 580 / len(series)
             bid, lid = "bar-" + safe_id(s), "bar-" + safe_id(s) + "-value"
             if num is not None:
                 end = zero - num * scale
-                y, h = min(zero, end), max(abs(end - zero), 0.1)
+                y, h = min(zero, end), abs(end - zero)
                 svg.append(rect(bid, cx - bar_w / 2, y, bar_w, h, colors[s]))
                 label_text = raw + (" " + unit if unit else "")
                 svg.append(T(lid, cx, y - 10 if num >= 0 else y + h + 25,
@@ -294,6 +314,8 @@ def main():
                                   "column": value_col},
                      "value": raw, "unit": unit, "label_id": lid,
                      "legend_id": "legend-swatch-" + safe_id(s),
+                     "series_id": bid + "-series", "series_column": series_col,
+                     "legend_label_id": "legend-label-" + safe_id(s), "unit_id": "axis-unit",
                      "bar": {"zero_y": zero * _FY, "scale": scale * _FY,
                              "axis_id": "result-zero-axis"},
                      "panel_id": "panel-result", "encoding_role": "data",
@@ -311,7 +333,7 @@ def main():
                      "locator": "筛选 %s，%s=%s，列 %s" % (filters, series_col, s, value_col),
                      "value": "缺测", "encoding": "不画条形，明确标注缺测"})
             # 颜色之外保留系列直标：条形下方直接标注系列名（与图例互为冗余）。
-            shown_name = s if len(str(s)) <= 10 else str(s)[:9] + "…"
+            shown_name = s
             svg.append(T(bid + "-series", cx, 665, shown_name, 15, INK, "normal", "middle"))
             evidence["elements"].append(
                 {"id": bid + "-series", "source": copied_csv,
@@ -323,7 +345,7 @@ def main():
             col, row = i % 4, i // 4
             swid = "legend-swatch-" + safe_id(s)
             svg.append(rect(swid, 850 + col * 150, legend_y0 + row * 40, 18, 18, colors[s]))
-            shown = s if len(str(s)) <= LEGEND_NAME_MAX else str(s)[:LEGEND_NAME_MAX - 1] + "…"
+            shown = s
             svg.append(T("legend-label-" + safe_id(s), 875 + col * 150,
                          legend_y0 + row * 40 + 16, shown, 14, INK))
             evidence["elements"].append(
@@ -346,13 +368,13 @@ def main():
     svg_path.write_text("".join(svg), encoding="utf-8")
     evidence["records"].append({
         "input_sha256": hashlib.sha256(plan_path.read_bytes()).hexdigest(),
-        "csv": str(csv_path) if data else None,
+        "csv": copied_csv if data else None,
         "deterministic": True})
     ev_path = outdir / "evidence.json"
     ev_path.write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding="utf-8")
     record_path = outdir / "compose_record.json"
     record_path.write_text(json.dumps({
-        "plan": str(plan_path), "output": str(outdir), "copied_sources": copied,
+        "plan": "sources/plan.json", "output": ".", "copied_sources": sorted(set(copied.values())),
         "offline": True, "deterministic": True},
         ensure_ascii=False, indent=2), encoding="utf-8")
 
